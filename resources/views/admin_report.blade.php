@@ -9,7 +9,8 @@
 <div class="stat"><b>{{ (int)$t->lunch }}</b><span>Lunches given</span></div>
 <div class="stat"><b>{{ (int)$t->walk }}</b><span>Walk-in guests</span></div>
 <div class="stat"><b>{{ (int)$t->noenv }}</b><span>Guests without envelope</span></div>
-<div class="stat"><b>{{ (int)$free }}</b><span>Not Assign envelopes (free)</span></div></div>
+<div class="stat"><b>{{ (int)$free }}</b><span>Not Assign envelopes (free)</span></div>
+<div class="stat"><b>{{ (int)$unnamed }}</b><span>Registered, name not tagged</span></div></div>
 
 <div class="grid">
 <div class="card scroll"><h3>By category</h3><table><tr><th>Category</th><th>Total</th><th>Reg.</th><th>Pending</th><th>Gift</th><th>Lunch</th></tr>

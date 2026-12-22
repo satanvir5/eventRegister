@@ -45,6 +45,14 @@ class DeskController extends Controller
         return $g && strcasecmp(trim((string) $g->category), self::NOT_ASSIGN) === 0;
     }
 
+    /** Real guests: everything except free (unregistered) "Not Assign" envelopes. */
+    public static function real($q, string $p = '')
+    {
+        return $q->where(function ($w) use ($p) {
+            $w->where($p . 'category', '<>', self::NOT_ASSIGN)->orWhere($p . 'registered', 1);
+        });
+    }
+
     private function who(Request $r): string
     {
         $u = $r->user();
@@ -236,13 +244,19 @@ class DeskController extends Controller
             [$env, $who] = DB::transaction(function () use ($id, $mode, $new, $tid) {
                 $ph = Guest::where('id', $id)->lockForUpdate()->first();
                 if (!$ph || !self::isNA($ph)) throw new \DomainException('This envelope is not in "Not Assign" state.');
-                if ($ph->registered) throw new \DomainException('This envelope is already registered.');
                 $env = $ph->envelope_no;
                 if ($mode === 'existing') {
                     $t = Guest::where('id', $tid)->lockForUpdate()->first();
                     $this->assertCanTakeEnvelope($t, $ph->id);
+                    $carry = ['envelope_no' => $env];
+                    if ($ph->registered) {                 // already registered as "Not Assign": keep that status
+                        if ($t->registered) throw new \DomainException("{$t->name} is already registered, and this envelope was registered too.");
+                        $carry += ['registered' => 1, 'registered_at' => $ph->registered_at, 'registered_by' => $ph->registered_by,
+                            'gift_given' => $ph->gift_given, 'gift_at' => $ph->gift_at, 'gift_by' => $ph->gift_by,
+                            'lunch_given' => $ph->lunch_given, 'lunch_at' => $ph->lunch_at, 'lunch_by' => $ph->lunch_by];
+                    }
                     $ph->delete();
-                    Guest::where('id', $t->id)->update(['envelope_no' => $env]);
+                    Guest::where('id', $t->id)->update($carry);
                     return [$env, $t->name];
                 }
                 if ($mode !== 'new') throw new \DomainException('Choose an existing guest or enter a new name.');
@@ -295,9 +309,6 @@ class DeskController extends Controller
 
         if (in_array($action, ['unregister', 'ungift', 'unlunch']) && $u->role !== 'admin') {
             return $this->err('Admin only', 403);
-        }
-        if ($action === 'register' && self::isNA($g)) {
-            return $this->err('This envelope has no name yet. Press "Assign name" first.');
         }
 
         // Single conditional UPDATE = atomic; two booths can never both "win".
@@ -389,14 +400,14 @@ class DeskController extends Controller
     public function stats()
     {
         $na = self::NOT_ASSIGN;
-        $g = fn () => DB::table('guests')->where('category', '<>', $na);
+        $g = fn () => self::real(DB::table('guests'));
         $tot = $g()->selectRaw('COUNT(*) n, SUM(registered) r, SUM(gift_given) g, SUM(lunch_given) l')->first();
         $cats = $g()->selectRaw('category, COUNT(*) n, SUM(registered) r')->groupBy('category')->orderByDesc('n')->get();
         $booths = $g()->where('registered', 1)->selectRaw('registered_by b, COUNT(*) n')->groupBy('registered_by')->orderBy('b')->get();
         return response()->json([
             'total' => (int) $tot->n, 'registered' => (int) $tot->r,
             'gift' => (int) $tot->g, 'lunch' => (int) $tot->l,
-            'free_env' => DB::table('guests')->where('category', $na)->count(),
+            'free_env' => DB::table('guests')->where('category', $na)->where('registered', 0)->count(),
             'with_env' => $g()->whereNotNull('envelope_no')->count(),
             'categories' => $cats, 'booths' => $booths,
         ]);

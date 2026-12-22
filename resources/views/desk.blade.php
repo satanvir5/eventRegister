@@ -116,22 +116,20 @@ function card(g){
  if(reg) h+=`<span class="chip reg">⚠ Already registered · ${hm(g.registered_at)} · ${esc(g.registered_by)}</span> `;
  if(g.walk_in) h+=`<span class="chip walk">Walk-in${g.token_no?' · Token '+esc(g.token_no):''}</span> `;
  if(g.ref_name) h+=`<span class="chip ref">Ref #${esc(g.ref_env)} · ${esc(g.ref_name)}</span>`;
- if(isNA) h+=`<span class="chip na">Envelope not given to anyone yet</span>`;
+ if(isNA) h+=`<span class="chip na">Name not assigned (optional)</span>`;
  else if(noEnv&&!g.walk_in&&!reg) h+=`<span class="chip miss">No envelope — you can select one (optional)</span>`;
  h+=`</div><div class="acts">`;
- if(isNA){
-  h+=`<button class="red" onclick="openFill(${g.id})">Assign name</button>`;
+ if(!reg){
+  if(noEnv&&!g.walk_in&&!isNA) h+=`<button class="gry" onclick="openPickEnv(${g.id})">Select envelope</button>`;
+  if(isNA) h+=`<button class="gry" onclick="openFill(${g.id})">🏷 User tag</button>`;
+  h+=`<button class="red" onclick="act(${g.id},'register')">Register</button>`;
  } else {
-  if(!reg){
-   if(noEnv&&!g.walk_in) h+=`<button class="gry" onclick="openPickEnv(${g.id})">Select envelope</button>`;
-   h+=`<button class="red" onclick="act(${g.id},'register')">Register</button>`;
-  } else {
-   h+= g.gift_given?`<span class="ok">🎁 Gift ✓ ${hm(g.gift_at)}${ADMIN?`<a href="#" onclick="act(${g.id},'ungift');return false">undo</a>`:''}</span>`:`<button class="grn" onclick="act(${g.id},'gift')">🎁 Gift</button>`;
-   h+= g.lunch_given?`<span class="ok">🍽 Lunch ✓ ${hm(g.lunch_at)}${ADMIN?`<a href="#" onclick="act(${g.id},'unlunch');return false">undo</a>`:''}</span>`:`<button class="grn" onclick="act(${g.id},'lunch')">🍽 Lunch</button>`;
-   if(ADMIN) h+=`<button class="gry" onclick="if(confirm('Un-register this guest?'))act(${g.id},'unregister')">Undo reg.</button>`;
-  }
-  if(!noEnv) h+=`<button class="lnk" onclick="openMove(${g.id})">⇄ Move envelope</button>`;
+  h+= g.gift_given?`<span class="ok">🎁 Gift ✓ ${hm(g.gift_at)}${ADMIN?`<a href="#" onclick="act(${g.id},'ungift');return false">undo</a>`:''}</span>`:`<button class="grn" onclick="act(${g.id},'gift')">🎁 Gift</button>`;
+  h+= g.lunch_given?`<span class="ok">🍽 Lunch ✓ ${hm(g.lunch_at)}${ADMIN?`<a href="#" onclick="act(${g.id},'unlunch');return false">undo</a>`:''}</span>`:`<button class="grn" onclick="act(${g.id},'lunch')">🍽 Lunch</button>`;
+  if(isNA) h+=`<button class="gry" onclick="openFill(${g.id})">🏷 User tag</button>`;
+  if(ADMIN) h+=`<button class="gry" onclick="if(confirm('Un-register this guest?'))act(${g.id},'unregister')">Undo reg.</button>`;
  }
+ if(!noEnv&&!isNA) h+=`<button class="lnk" onclick="openMove(${g.id})">⇄ Move envelope</button>`;
  return h+'</div></div>';
 }
 async function search(){
@@ -183,7 +181,7 @@ function tgOpen(kind,id,title,sub){
  $('#n_cat').value='Assigned';$('#tg_list').innerHTML='';$('#tg_pick').style.display='none';
  tgTab('ex');dgTarget.showModal();$('#tg_q').focus();
 }
-function openFill(id){ tgOpen('fill',id,'Assign name to envelope '+GM[id].envelope_no,'Give this envelope to an existing guest (without envelope) or enter a new name.') }
+function openFill(id){ tgOpen('fill',id,'User tag - envelope '+GM[id].envelope_no,'Optional: link this envelope to an existing guest (without envelope) or enter a new name.') }
 function openMove(id){ const g=GM[id]; tgOpen('move',id,'Move envelope '+g.envelope_no,'From: '+g.name+' → to an existing guest (without envelope) or a new name.') }
 function tgTab(t){
  tg.tab=t;$('#tg_ex').style.display=t==='ex'?'block':'none';$('#tg_new').style.display=t==='new'?'block':'none';
