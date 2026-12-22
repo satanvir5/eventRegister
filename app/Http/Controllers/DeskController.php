@@ -53,6 +53,32 @@ class DeskController extends Controller
         });
     }
 
+    /** Desk / admin search. A short number (1-6 digits) is an ENVELOPE number: match envelope/token only,
+     *  never phone, address or name digits. Phone is searched only when 7+ digits are typed. */
+    public static function applySearch($query, string $q): void
+    {
+        foreach (preg_split('/\s+/', $q, -1, PREG_SPLIT_NO_EMPTY) as $term) {
+            $like = '%' . $term . '%';
+            if (preg_match('/^\d{1,6}$/', $term)) {
+                $query->where(function ($w) use ($term, $like) {
+                    $w->where('envelope_no', $term)->orWhere('envelope_no', 'like', $term . '%')->orWhere('token_no', 'like', $like);
+                });
+                continue;
+            }
+            $dd = preg_replace('/\D/', '', $term);
+            $d = self::digits($term);
+            $query->where(function ($w) use ($like, $dd, $d) {
+                foreach (['name', 'zone', 'area', 'company', 'envelope_no', 'token_no', 'category', 'note'] as $c) {
+                    $w->orWhere($c, 'like', $like);
+                }
+                if (strlen($dd) >= 7) {
+                    $w->orWhere('phone', 'like', $like);
+                    if (strlen($d) >= 7) $w->orWhere('phone_norm', 'like', '%' . $d . '%');
+                }
+            });
+        }
+    }
+
     private function who(Request $r): string
     {
         $u = $r->user();
@@ -124,18 +150,7 @@ class DeskController extends Controller
     {
         $q = trim((string) $r->query('q', ''));
         $query = Guest::query();
-        foreach (preg_split('/\s+/', $q, -1, PREG_SPLIT_NO_EMPTY) as $term) {
-            $like = '%' . $term . '%';
-            $d = self::digits($term);
-            $query->where(function ($w) use ($like, $d) {
-                foreach (['name', 'zone', 'area', 'company', 'envelope_no', 'token_no', 'phone', 'category', 'note'] as $c) {
-                    $w->orWhere($c, 'like', $like);
-                }
-                if (strlen($d) >= 3) {
-                    $w->orWhere('phone_norm', 'like', '%' . $d . '%');
-                }
-            });
-        }
+        self::applySearch($query, $q);
         $f = $r->query('filter');
         $na = self::NOT_ASSIGN;
         if ($f === 'pending') $query->where('registered', 0)->where('category', '<>', $na);
@@ -145,8 +160,9 @@ class DeskController extends Controller
 
         $query->orderByRaw('(category = ?) ASC', [$na]);          // "Not Assign" rows always last
         if ($f === 'free') $query->orderByRaw('(envelope_no + 0)');
-        $rows = $query->orderByRaw('(envelope_no = ?) DESC', [$q])
-            ->orderBy('registered')
+        $query->orderByRaw('(envelope_no = ?) DESC', [$q]);
+        if (preg_match('/^\d{1,6}$/', $q)) $query->orderByRaw('(envelope_no + 0)');   // 18 -> 18, 180, 181 ...
+        $rows = $query->orderBy('registered')
             ->orderBy('name')
             ->limit(40)->get();
         return response()->json($this->present($rows));
