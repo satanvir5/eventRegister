@@ -143,14 +143,7 @@ class AdminController extends Controller
     {
         $q = trim((string) $r->query('q', ''));
         $query = Guest::query();
-        foreach (preg_split('/\s+/', $q, -1, PREG_SPLIT_NO_EMPTY) as $term) {
-            $like = '%' . $term . '%';
-            $d = DeskController::digits($term);
-            $query->where(function ($w) use ($like, $d) {
-                foreach (['name', 'zone', 'area', 'company', 'envelope_no', 'token_no', 'phone', 'category', 'note'] as $c) $w->orWhere($c, 'like', $like);
-                if (strlen($d) >= 3) $w->orWhere('phone_norm', 'like', '%' . $d . '%');
-            });
-        }
+        DeskController::applySearch($query, $q);
         if ($r->query('noenv')) $query->whereNull('envelope_no')->where('category', '<>', DeskController::NOT_ASSIGN);
         if ($r->query('unassigned')) $query->where('category', DeskController::NOT_ASSIGN);
         $p = $query->orderByRaw('(envelope_no + 0)')->orderBy('name')->simplePaginate(50)->withQueryString();
