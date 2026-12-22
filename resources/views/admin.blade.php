@@ -23,7 +23,7 @@
 @endforeach</table></div></div>
 <script>
 async function st(){const r=await fetch('/api/stats',{headers:{'Accept':'application/json'}});if(!r.ok)return;const j=await r.json();
-let h=`<div style="font-size:16px;margin-bottom:6px"><b>${j.registered}</b> / ${j.total} registered &nbsp;·&nbsp; 🎁 ${j.gift} gifts &nbsp;·&nbsp; 🍽 ${j.lunch} lunches</div><table><tr><th>Category</th><th>Total</th><th>Registered</th></tr>`;
+let h=`<div style="font-size:16px;margin-bottom:6px"><b>${j.registered}</b> / ${j.total} registered &nbsp;·&nbsp; 🎁 ${j.gift} gifts &nbsp;·&nbsp; 🍽 ${j.lunch} lunches</div><div style="margin-bottom:6px;font-size:13px">✉ Envelopes given: <b>${j.with_env}</b> &nbsp;·&nbsp; Not Assign (free): <b>${j.free_env}</b></div><table><tr><th>Category</th><th>Total</th><th>Registered</th></tr>`;
 j.categories.forEach(c=>h+=`<tr><td>${c.category}</td><td>${c.n}</td><td>${c.r||0}</td></tr>`);
 h+='</table><p style="margin:8px 0 0;font-size:12.5px"><b>By booth:</b> '+(j.booths.map(b=>`${b.b}: ${b.n}`).join(' · ')||'—')+'</p>';
 document.getElementById('stats').innerHTML=h}

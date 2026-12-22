@@ -147,13 +147,14 @@ class AdminController extends Controller
             $like = '%' . $term . '%';
             $d = DeskController::digits($term);
             $query->where(function ($w) use ($like, $d) {
-                foreach (['name', 'zone', 'area', 'company', 'envelope_no', 'phone', 'category', 'note'] as $c) $w->orWhere($c, 'like', $like);
+                foreach (['name', 'zone', 'area', 'company', 'envelope_no', 'token_no', 'phone', 'category', 'note'] as $c) $w->orWhere($c, 'like', $like);
                 if (strlen($d) >= 3) $w->orWhere('phone_norm', 'like', '%' . $d . '%');
             });
         }
-        if ($r->query('noenv')) $query->whereNull('envelope_no');
-        $p = $query->orderBy('name')->simplePaginate(50)->withQueryString();
-        return view('admin_guests', ['guests' => $p, 'q' => $q, 'noenv' => $r->query('noenv')]);
+        if ($r->query('noenv')) $query->whereNull('envelope_no')->where('category', '<>', DeskController::NOT_ASSIGN);
+        if ($r->query('unassigned')) $query->where('category', DeskController::NOT_ASSIGN);
+        $p = $query->orderByRaw('(envelope_no + 0)')->orderBy('name')->simplePaginate(50)->withQueryString();
+        return view('admin_guests', ['guests' => $p, 'q' => $q, 'noenv' => $r->query('noenv'), 'unassigned' => $r->query('unassigned')]);
     }
 
     public function guestForm($id = null)
@@ -181,6 +182,10 @@ class AdminController extends Controller
         $pn = $phone ? (DeskController::digits($phone) ?: null) : null;
 
         $exEnv = $env ? Guest::where('envelope_no', $env)->when($id, fn ($q) => $q->where('id', '<>', $id))->first() : null;
+        if ($exEnv && DeskController::isNA($exEnv) && !$exEnv->registered) {   // free envelope row: take it over
+            $exEnv->delete();
+            $exEnv = null;
+        }
         $exNp = $pn ? Guest::where('name', $name)->where('phone_norm', $pn)->when($id, fn ($q) => $q->where('id', '<>', $id))->first() : null;
         if ($exEnv) return back()->withInput()->with('msg', "Envelope no {$env} already belongs to: {$exEnv->name}");
         if ($exNp) return back()->withInput()->with('msg', "Same name + mobile already exists (envelope " . ($exNp->envelope_no ?: '—') . ')');
@@ -204,6 +209,8 @@ class AdminController extends Controller
     private function reportQuery(Request $r)
     {
         $q = DB::table('guests as g')->leftJoin('guests as r', 'r.id', '=', 'g.reference_id');
+        if ($r->query('status') === 'unassigned') $q->where('g.category', DeskController::NOT_ASSIGN);
+        else $q->where('g.category', '<>', DeskController::NOT_ASSIGN);
         if ($c = $r->query('category')) $q->where('g.category', $c);
         if ($z = $r->query('zone')) $q->where('g.zone', $z);
         switch ($r->query('status')) {
@@ -224,27 +231,28 @@ class AdminController extends Controller
 
     public function report(Request $r)
     {
-        $t = DB::table('guests')->selectRaw('COUNT(*) total, SUM(registered) reg, SUM(gift_given) gift, SUM(lunch_given) lunch, SUM(walk_in) walk, SUM(envelope_no IS NULL) noenv')->first();
+        $t = DB::table('guests')->where('category', '<>', DeskController::NOT_ASSIGN)->selectRaw('COUNT(*) total, SUM(registered) reg, SUM(gift_given) gift, SUM(lunch_given) lunch, SUM(walk_in) walk, SUM(envelope_no IS NULL) noenv')->first();
         $agg = 'COUNT(*) total, SUM(registered) reg, SUM(gift_given) gift, SUM(lunch_given) lunch';
-        $byCat = DB::table('guests')->selectRaw("category as k, $agg")->groupBy('category')->orderByDesc('total')->get();
-        $byZone = DB::table('guests')->selectRaw("COALESCE(NULLIF(zone,''),'(none)') as k, $agg")->groupBy('k')->orderByDesc('total')->get();
-        $regBy = DB::table('guests')->where('registered', 1)->selectRaw('registered_by b, COUNT(*) n')->groupBy('b')->pluck('n', 'b');
-        $giftBy = DB::table('guests')->where('gift_given', 1)->selectRaw('gift_by b, COUNT(*) n')->groupBy('b')->pluck('n', 'b');
-        $lunchBy = DB::table('guests')->where('lunch_given', 1)->selectRaw('lunch_by b, COUNT(*) n')->groupBy('b')->pluck('n', 'b');
+        $byCat = DB::table('guests')->where('category', '<>', DeskController::NOT_ASSIGN)->selectRaw("category as k, $agg")->groupBy('category')->orderByDesc('total')->get();
+        $byZone = DB::table('guests')->where('category', '<>', DeskController::NOT_ASSIGN)->selectRaw("COALESCE(NULLIF(zone,''),'(none)') as k, $agg")->groupBy('k')->orderByDesc('total')->get();
+        $regBy = DB::table('guests')->where('category', '<>', DeskController::NOT_ASSIGN)->where('registered', 1)->selectRaw('registered_by b, COUNT(*) n')->groupBy('b')->pluck('n', 'b');
+        $giftBy = DB::table('guests')->where('category', '<>', DeskController::NOT_ASSIGN)->where('gift_given', 1)->selectRaw('gift_by b, COUNT(*) n')->groupBy('b')->pluck('n', 'b');
+        $lunchBy = DB::table('guests')->where('category', '<>', DeskController::NOT_ASSIGN)->where('lunch_given', 1)->selectRaw('lunch_by b, COUNT(*) n')->groupBy('b')->pluck('n', 'b');
         $booths = collect($regBy->keys())->merge($giftBy->keys())->merge($lunchBy->keys())->unique()->sort()->values();
-        $byHour = DB::table('guests')->where('registered', 1)->selectRaw('SUBSTR(registered_at,12,2) as hr, COUNT(*) n')->groupBy('hr')->orderBy('hr')->get();
-        $cats = DB::table('guests')->distinct()->orderBy('category')->pluck('category');
-        $zones = DB::table('guests')->whereNotNull('zone')->where('zone', '<>', '')->distinct()->orderBy('zone')->pluck('zone');
+        $byHour = DB::table('guests')->where('category', '<>', DeskController::NOT_ASSIGN)->where('registered', 1)->selectRaw('SUBSTR(registered_at,12,2) as hr, COUNT(*) n')->groupBy('hr')->orderBy('hr')->get();
+        $cats = DB::table('guests')->where('category', '<>', DeskController::NOT_ASSIGN)->distinct()->orderBy('category')->pluck('category');
+        $zones = DB::table('guests')->where('category', '<>', DeskController::NOT_ASSIGN)->whereNotNull('zone')->where('zone', '<>', '')->distinct()->orderBy('zone')->pluck('zone');
+        $free = DB::table('guests')->where('category', DeskController::NOT_ASSIGN)->count();
         $list = $this->reportQuery($r)->orderBy('g.name')->simplePaginate(100)->withQueryString();
-        return view('admin_report', compact('t', 'byCat', 'byZone', 'booths', 'regBy', 'giftBy', 'lunchBy', 'byHour', 'cats', 'zones', 'list'));
+        return view('admin_report', compact('free', 't', 'byCat', 'byZone', 'booths', 'regBy', 'giftBy', 'lunchBy', 'byHour', 'cats', 'zones', 'list'));
     }
 
     public function exportCsv(Request $r)
     {
         $cols = ['envelope_no', 'name', 'category', 'company', 'zone', 'area', 'phone', 'note', 'registered', 'registered_at',
-            'registered_by', 'gift_given', 'gift_at', 'gift_by', 'lunch_given', 'lunch_at', 'lunch_by', 'walk_in', 'ref_env', 'ref_name'];
+            'registered_by', 'gift_given', 'gift_at', 'gift_by', 'lunch_given', 'lunch_at', 'lunch_by', 'walk_in', 'token_no', 'ref_env', 'ref_name'];
         $header = ['envelope_no', 'name', 'category', 'company', 'zone', 'area', 'phone', 'remarks', 'registered', 'registered_at',
-            'registered_by', 'gift_given', 'gift_at', 'gift_by', 'lunch_given', 'lunch_at', 'lunch_by', 'walk_in', 'reference_envelope', 'reference_name'];
+            'registered_by', 'gift_given', 'gift_at', 'gift_by', 'lunch_given', 'lunch_at', 'lunch_by', 'walk_in', 'token_no', 'reference_envelope', 'reference_name'];
         $q = $this->reportQuery($r)->orderBy('g.name')->orderBy('g.id');
         return response()->streamDownload(function () use ($cols, $header, $q) {
             $out = fopen('php://output', 'w');

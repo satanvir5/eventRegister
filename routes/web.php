@@ -15,7 +15,10 @@ Route::middleware('auth')->group(function () {
     Route::get('/api/stats', [DeskController::class, 'stats']);
     Route::get('/api/guest/{id}/walkin-next', [DeskController::class, 'walkinNext'])->whereNumber('id');
     Route::post('/api/walkin', [DeskController::class, 'walkin']);                 // admin + booth7 only
-    Route::post('/api/guest/{id}/envelope', [DeskController::class, 'setEnvelope'])->whereNumber('id');
+    Route::get('/api/envelopes/free', [DeskController::class, 'freeEnvelopes']);
+    Route::post('/api/guest/{id}/assign-envelope', [DeskController::class, 'assignEnvelope'])->whereNumber('id');
+    Route::post('/api/guest/{id}/move-envelope', [DeskController::class, 'moveEnvelope'])->whereNumber('id');
+    Route::post('/api/envelope/{id}/fill', [DeskController::class, 'fillEnvelope'])->whereNumber('id');
     Route::post('/api/guest/{id}/{action}', [DeskController::class, 'action'])->whereNumber('id');
 
     Route::middleware(AdminOnly::class)->prefix('admin')->group(function () {

@@ -11,6 +11,9 @@ class DeskController extends Controller
 {
     /** Only admin and this booth login may add walk-in guests. */
     public const WALKIN_USER = 'booth7';
+    /** Envelope rows that exist but are not given to anyone yet. */
+    public const NOT_ASSIGN = 'Not Assign';
+    public const ASSIGNED = 'Assigned';
 
     public static function ts(): string
     {
@@ -37,6 +40,11 @@ class DeskController extends Controller
         return $u && ($u->role === 'admin' || $u->username === self::WALKIN_USER);
     }
 
+    public static function isNA($g): bool
+    {
+        return $g && strcasecmp(trim((string) $g->category), self::NOT_ASSIGN) === 0;
+    }
+
     private function who(Request $r): string
     {
         $u = $r->user();
@@ -47,7 +55,7 @@ class DeskController extends Controller
     {
         DB::table('activity_logs')->insert([
             'at' => self::ts(), 'user' => $r->user()->username,
-            'action' => $action, 'guest_id' => $gid, 'detail' => $detail,
+            'action' => $action, 'guest_id' => $gid, 'detail' => mb_substr($detail, 0, 250),
         ]);
     }
 
@@ -71,6 +79,34 @@ class DeskController extends Controller
         return response()->json(['error' => $m], $code);
     }
 
+    /** Run an action; turn business-rule / duplicate errors into a clean JSON message. */
+    private function guard(callable $fn)
+    {
+        try {
+            return $fn();
+        } catch (\DomainException $e) {
+            return $this->err($e->getMessage());
+        } catch (ValidationException $e) {
+            return $this->err((string) collect($e->errors())->flatten()->first());
+        } catch (QueryException $e) {
+            return $this->err('Duplicate value (envelope no, or same name + mobile already exists).');
+        }
+    }
+
+    private function nextToken(): string
+    {
+        $q = fn () => DB::table('counters')->where('name', 'guest_token')->lockForUpdate()->first();
+        $row = $q();
+        if (!$row) {
+            DB::table('counters')->insert(['name' => 'guest_token', 'value' => 100]);
+            $row = $q();
+        }
+        $n = ((int) $row->value) + 1;
+        DB::table('counters')->where('name', 'guest_token')->update(['value' => $n]);
+        return 'G' . $n;
+    }
+
+    // ------------------------------------------------------------ pages / search
     public function index()
     {
         return view('desk', ['canWalkin' => self::canWalkin(auth()->user())]);
@@ -84,7 +120,7 @@ class DeskController extends Controller
             $like = '%' . $term . '%';
             $d = self::digits($term);
             $query->where(function ($w) use ($like, $d) {
-                foreach (['name', 'zone', 'area', 'company', 'envelope_no', 'phone', 'category', 'note'] as $c) {
+                foreach (['name', 'zone', 'area', 'company', 'envelope_no', 'token_no', 'phone', 'category', 'note'] as $c) {
                     $w->orWhere($c, 'like', $like);
                 }
                 if (strlen($d) >= 3) {
@@ -93,9 +129,14 @@ class DeskController extends Controller
             });
         }
         $f = $r->query('filter');
-        if ($f === 'pending') $query->where('registered', 0);
-        if ($f === 'registered') $query->where('registered', 1);
+        $na = self::NOT_ASSIGN;
+        if ($f === 'pending') $query->where('registered', 0)->where('category', '<>', $na);
+        elseif ($f === 'registered') $query->where('registered', 1);
+        elseif ($f === 'free') $query->where('category', $na)->where('registered', 0);
+        elseif ($f === 'noenv') $query->whereNull('envelope_no')->where('category', '<>', $na);
 
+        $query->orderByRaw('(category = ?) ASC', [$na]);          // "Not Assign" rows always last
+        if ($f === 'free') $query->orderByRaw('(envelope_no + 0)');
         $rows = $query->orderByRaw('(envelope_no = ?) DESC', [$q])
             ->orderBy('registered')
             ->orderBy('name')
@@ -103,24 +144,147 @@ class DeskController extends Controller
         return response()->json($this->present($rows));
     }
 
-    /** Booth fills a MISSING envelope no (only when empty). Changing an existing one = admin only. */
-    public function setEnvelope(Request $r, int $id)
+    /** Envelopes that exist but were not given to anyone (category "Not Assign"). */
+    public function freeEnvelopes(Request $r)
     {
-        $env = self::cleanEnv($r->input('envelope_no'));
-        if (!$env || strlen($env) > 50) return $this->err('Enter a valid envelope no');
-        $g = Guest::findOrFail($id);
-        if ($g->envelope_no !== null) return $this->err('Envelope already set. Only admin can change it.');
-        $owner = Guest::where('envelope_no', $env)->first();
-        if ($owner) return $this->err("Envelope {$env} already belongs to: {$owner->name}");
-        try {
-            Guest::where('id', $id)->whereNull('envelope_no')->update(['envelope_no' => $env]);
-        } catch (QueryException $e) {
-            return $this->err("Envelope {$env} is already used");
-        }
-        $this->log($r, 'envelope', $id, $env);
-        return response()->json(['ok' => true, 'guest' => $this->present(collect([Guest::find($id)]))->first()]);
+        $q = trim((string) $r->query('q', ''));
+        $base = fn () => Guest::where('category', self::NOT_ASSIGN)->where('registered', 0)->whereNotNull('envelope_no');
+        $items = $base()->when($q !== '', fn ($x) => $x->where('envelope_no', 'like', '%' . $q . '%'))
+            ->orderByRaw('(envelope_no + 0)')->limit(40)->get(['id', 'envelope_no']);
+        return response()->json(['items' => $items, 'total' => $base()->count()]);
     }
 
+    // ------------------------------------------------------------ envelope: assign / fill / move
+    private function newGuestData(Request $r): array
+    {
+        $d = $r->validate([
+            'name' => 'required|string|max:255',
+            'category' => 'nullable|string|max:30',
+            'phone' => 'nullable|string|max:50',
+            'company' => 'nullable|string|max:255',
+            'zone' => 'nullable|string|max:100',
+            'area' => 'nullable|string|max:100',
+            'remarks' => 'nullable|string|max:1000',
+        ]);
+        $cat = trim($d['category'] ?? '') ?: self::ASSIGNED;
+        if (strcasecmp($cat, self::NOT_ASSIGN) === 0) $cat = self::ASSIGNED;
+        $phone = trim($d['phone'] ?? '') ?: null;
+        $pn = $phone ? (self::digits($phone) ?: null) : null;
+        return [
+            'name' => trim($d['name']), 'category' => $cat, 'phone' => $phone, 'phone_norm' => $pn,
+            'company' => trim($d['company'] ?? '') ?: null, 'zone' => trim($d['zone'] ?? '') ?: null,
+            'area' => trim($d['area'] ?? '') ?: null, 'note' => trim($d['remarks'] ?? '') ?: null,
+        ];
+    }
+
+    private function assertNameFree(string $name, ?string $pn, int $ignoreId = 0): void
+    {
+        if ($pn && Guest::where('name', $name)->where('phone_norm', $pn)->where('id', '<>', $ignoreId)->exists()) {
+            throw new \DomainException('Same name + mobile already exists.');
+        }
+    }
+
+    private function assertCanTakeEnvelope($t, int $exceptId): void
+    {
+        if (!$t) throw new \DomainException('Guest not found.');
+        if ($t->id === $exceptId) throw new \DomainException('Choose a different guest.');
+        if (self::isNA($t)) throw new \DomainException('Select a real guest, not a "Not Assign" envelope.');
+        if ($t->envelope_no !== null) throw new \DomainException("{$t->name} already has envelope {$t->envelope_no}.");
+    }
+
+    /** A guest WITHOUT envelope gets one of the free ("Not Assign") envelopes. */
+    public function assignEnvelope(Request $r, int $id)
+    {
+        return $this->guard(function () use ($r, $id) {
+            $eid = (int) $r->input('envelope_id');
+            $no = self::cleanEnv($r->input('envelope_no'));
+            $env = DB::transaction(function () use ($id, $eid, $no) {
+                $g = Guest::where('id', $id)->lockForUpdate()->first();
+                if (!$g) throw new \DomainException('Guest not found.');
+                if (self::isNA($g)) throw new \DomainException('Use "Assign name" on a Not Assign envelope.');
+                if ($g->envelope_no !== null) throw new \DomainException("Guest already has envelope {$g->envelope_no}.");
+                $ph = $eid ? Guest::where('id', $eid)->lockForUpdate()->first()
+                    : ($no ? Guest::where('envelope_no', $no)->lockForUpdate()->first() : null);
+                if ($ph) {
+                    if (!self::isNA($ph) || $ph->registered) {
+                        throw new \DomainException("Envelope {$ph->envelope_no} is already given to: {$ph->name}");
+                    }
+                    $env = $ph->envelope_no;
+                    $ph->delete();                       // the empty placeholder row disappears
+                } elseif ($eid) {
+                    throw new \DomainException('That envelope is no longer available.');
+                } elseif ($no) {
+                    $env = $no;                          // number not in the list at all
+                } else {
+                    throw new \DomainException('Select an envelope.');
+                }
+                Guest::where('id', $id)->whereNull('envelope_no')->update(['envelope_no' => $env]);
+                return $env;
+            });
+            $this->log($r, 'assign-env', $id, "envelope {$env}");
+            return response()->json(['ok' => true, 'envelope_no' => $env]);
+        });
+    }
+
+    /** A "Not Assign" envelope gets a person: an existing guest (no envelope) or a brand-new name. */
+    public function fillEnvelope(Request $r, int $id)
+    {
+        return $this->guard(function () use ($r, $id) {
+            $mode = $r->input('mode');
+            $new = $mode === 'new' ? $this->newGuestData($r) : null;
+            $tid = (int) $r->input('guest_id');
+            [$env, $who] = DB::transaction(function () use ($id, $mode, $new, $tid) {
+                $ph = Guest::where('id', $id)->lockForUpdate()->first();
+                if (!$ph || !self::isNA($ph)) throw new \DomainException('This envelope is not in "Not Assign" state.');
+                if ($ph->registered) throw new \DomainException('This envelope is already registered.');
+                $env = $ph->envelope_no;
+                if ($mode === 'existing') {
+                    $t = Guest::where('id', $tid)->lockForUpdate()->first();
+                    $this->assertCanTakeEnvelope($t, $ph->id);
+                    $ph->delete();
+                    Guest::where('id', $t->id)->update(['envelope_no' => $env]);
+                    return [$env, $t->name];
+                }
+                if ($mode !== 'new') throw new \DomainException('Choose an existing guest or enter a new name.');
+                $this->assertNameFree($new['name'], $new['phone_norm'], $ph->id);
+                $ph->update($new);                        // category becomes "Assigned" (or the one chosen)
+                return [$env, $new['name']];
+            });
+            $this->log($r, 'fill-env', $id, "envelope {$env} -> {$who}");
+            return response()->json(['ok' => true, 'envelope_no' => $env]);
+        });
+    }
+
+    /** Move an envelope from one person to another (existing guest without envelope, or new name). */
+    public function moveEnvelope(Request $r, int $id)
+    {
+        return $this->guard(function () use ($r, $id) {
+            $mode = $r->input('mode');
+            $new = $mode === 'new' ? $this->newGuestData($r) : null;
+            $tid = (int) $r->input('guest_id');
+            [$env, $from, $to] = DB::transaction(function () use ($id, $mode, $new, $tid) {
+                $s = Guest::where('id', $id)->lockForUpdate()->first();
+                if (!$s || $s->envelope_no === null || self::isNA($s)) throw new \DomainException('This guest has no envelope to move.');
+                $env = $s->envelope_no;
+                if ($mode === 'existing') {
+                    $t = Guest::where('id', $tid)->lockForUpdate()->first();
+                    $this->assertCanTakeEnvelope($t, $s->id);
+                    Guest::where('id', $s->id)->update(['envelope_no' => null]);
+                    Guest::where('id', $t->id)->update(['envelope_no' => $env]);
+                    return [$env, $s->name, $t->name];
+                }
+                if ($mode !== 'new') throw new \DomainException('Choose an existing guest or enter a new name.');
+                $this->assertNameFree($new['name'], $new['phone_norm']);
+                Guest::where('id', $s->id)->update(['envelope_no' => null]);
+                Guest::create($new + ['envelope_no' => $env]);
+                return [$env, $s->name, $new['name']];
+            });
+            $this->log($r, 'move-env', $id, "envelope {$env}: {$from} -> {$to}");
+            return response()->json(['ok' => true, 'envelope_no' => $env]);
+        });
+    }
+
+    // ------------------------------------------------------------ register / gift / lunch
     public function action(Request $r, int $id, string $action)
     {
         $u = $r->user();
@@ -131,6 +295,9 @@ class DeskController extends Controller
 
         if (in_array($action, ['unregister', 'ungift', 'unlunch']) && $u->role !== 'admin') {
             return $this->err('Admin only', 403);
+        }
+        if ($action === 'register' && self::isNA($g)) {
+            return $this->err('This envelope has no name yet. Press "Assign name" first.');
         }
 
         // Single conditional UPDATE = atomic; two booths can never both "win".
@@ -169,17 +336,16 @@ class DeskController extends Controller
         ]);
     }
 
-    /** Walk-in: preview the next "Name Guest-N" for the chosen reference (main) guest. */
+    // ------------------------------------------------------------ walk-in (admin + booth7)
     public function walkinNext(Request $r, int $id)
     {
         abort_unless(self::canWalkin($r->user()), 403, 'Walk-in is not allowed for this user');
         $g = Guest::findOrFail($id);
-        if ($g->walk_in) return $this->err('Select the main guest, not a walk-in guest');
+        if ($g->walk_in || self::isNA($g)) return $this->err('Select the main guest, not a walk-in / Not Assign row');
         $seq = (int) Guest::where('reference_id', $g->id)->max('guest_seq') + 1;
         return response()->json(['ok' => true, 'next_name' => $g->name . ' Guest-' . $seq]);
     }
 
-    /** Walk-in: create + register. Admin and booth7 only. Reference guest picked via search. */
     public function walkin(Request $r)
     {
         abort_unless(self::canWalkin($r->user()), 403, 'Walk-in is not allowed for this user');
@@ -191,12 +357,13 @@ class DeskController extends Controller
 
         try {
             $g = DB::transaction(function () use ($refId, $name, $rem, $who, $t) {
-                $common = ['walk_in' => 1, 'registered' => 1, 'registered_at' => $t, 'registered_by' => $who, 'category' => 'Guest'];
+                $common = ['walk_in' => 1, 'registered' => 1, 'registered_at' => $t, 'registered_by' => $who,
+                    'category' => 'Guest', 'token_no' => $this->nextToken()];
                 if ($refId) {
                     // lock on the reference row => Guest-1, Guest-2 ... never collide
                     $ref = Guest::where('id', $refId)->lockForUpdate()->first();
                     if (!$ref) throw ValidationException::withMessages(['x' => 'Reference guest not found.']);
-                    if ($ref->walk_in) throw ValidationException::withMessages(['x' => 'Select the main guest, not a walk-in guest.']);
+                    if ($ref->walk_in || self::isNA($ref)) throw ValidationException::withMessages(['x' => 'Select the main guest, not a walk-in / Not Assign row.']);
                     $seq = (int) Guest::where('reference_id', $ref->id)->max('guest_seq') + 1;
                     return Guest::create($common + [
                         'name' => $ref->name . ' Guest-' . $seq,
@@ -215,20 +382,22 @@ class DeskController extends Controller
         } catch (QueryException $e) {
             return response()->json(['message' => 'Could not save walk-in (duplicate). Try again.'], 422);
         }
-        $this->log($r, 'walkin', $g->id, $g->name);
+        $this->log($r, 'walkin', $g->id, $g->name . ' ' . $g->token_no);
         return response()->json(['ok' => true, 'guest' => $this->present(collect([$g]))->first()]);
     }
 
     public function stats()
     {
-        $tot = DB::table('guests')->selectRaw('COUNT(*) n, SUM(registered) r, SUM(gift_given) g, SUM(lunch_given) l')->first();
-        $cats = DB::table('guests')->selectRaw('category, COUNT(*) n, SUM(registered) r')
-            ->groupBy('category')->orderByDesc('n')->get();
-        $booths = DB::table('guests')->where('registered', 1)->selectRaw('registered_by b, COUNT(*) n')
-            ->groupBy('registered_by')->orderBy('b')->get();
+        $na = self::NOT_ASSIGN;
+        $g = fn () => DB::table('guests')->where('category', '<>', $na);
+        $tot = $g()->selectRaw('COUNT(*) n, SUM(registered) r, SUM(gift_given) g, SUM(lunch_given) l')->first();
+        $cats = $g()->selectRaw('category, COUNT(*) n, SUM(registered) r')->groupBy('category')->orderByDesc('n')->get();
+        $booths = $g()->where('registered', 1)->selectRaw('registered_by b, COUNT(*) n')->groupBy('registered_by')->orderBy('b')->get();
         return response()->json([
             'total' => (int) $tot->n, 'registered' => (int) $tot->r,
             'gift' => (int) $tot->g, 'lunch' => (int) $tot->l,
+            'free_env' => DB::table('guests')->where('category', $na)->count(),
+            'with_env' => $g()->whereNotNull('envelope_no')->count(),
             'categories' => $cats, 'booths' => $booths,
         ]);
     }
