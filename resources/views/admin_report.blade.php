@@ -12,11 +12,20 @@
 <div class="stat"><b>{{ (int)$free }}</b><span>Not Assign envelopes (free)</span></div>
 <div class="stat"><b>{{ (int)$unnamed }}</b><span>Registered, name not tagged</span></div></div>
 
-<div class="grid">
+{{-- <div class="grid">
 <div class="card scroll"><h3>By category</h3><table><tr><th>Category</th><th>Total</th><th>Reg.</th><th>Pending</th><th>Gift</th><th>Lunch</th></tr>
 @foreach($byCat as $c)<tr><td>{{ $c->k }}</td><td>{{ $c->total }}</td><td>{{ (int)$c->reg }}</td><td>{{ $c->total - (int)$c->reg }}</td><td>{{ (int)$c->gift }}</td><td>{{ (int)$c->lunch }}</td></tr>@endforeach</table></div>
 <div class="card scroll"><h3>By zone</h3><table><tr><th>Zone</th><th>Total</th><th>Reg.</th><th>Pending</th><th>Gift</th><th>Lunch</th></tr>
 @foreach($byZone as $c)<tr><td>{{ $c->k }}</td><td>{{ $c->total }}</td><td>{{ (int)$c->reg }}</td><td>{{ $c->total - (int)$c->reg }}</td><td>{{ (int)$c->gift }}</td><td>{{ (int)$c->lunch }}</td></tr>@endforeach</table></div>
+<div class="card scroll"><h3>By booth (work done)</h3><table><tr><th>Booth</th><th>Registered</th><th>Gifts</th><th>Lunches</th></tr>
+@forelse($booths as $b)<tr><td>{{ $b }}</td><td>{{ $regBy[$b] ?? 0 }}</td><td>{{ $giftBy[$b] ?? 0 }}</td><td>{{ $lunchBy[$b] ?? 0 }}</td></tr>@empty<tr><td colspan="4" style="color:var(--mut)">Nothing yet</td></tr>@endforelse</table></div>
+<div class="card scroll"><h3>Registrations by hour</h3><table><tr><th>Hour</th><th>Registered</th></tr>
+@forelse($byHour as $h)<tr><td>{{ $h->hr }}:00</td><td>{{ $h->n }}</td></tr>@empty<tr><td colspan="2" style="color:var(--mut)">Nothing yet</td></tr>@endforelse</table></div>
+</div> --}}
+
+<div class="grid">
+<div class="card scroll"><h3>By category</h3><table><tr><th>Category</th><th>Total</th><th>Reg.</th><th>Pending</th><th>Gift</th><th>Lunch</th></tr>
+@foreach($byCat as $c)<tr><td>{{ $c->k }}</td><td>{{ $c->total }}</td><td>{{ (int)$c->reg }}</td><td>{{ $c->total - (int)$c->reg }}</td><td>{{ (int)$c->gift }}</td><td>{{ (int)$c->lunch }}</td></tr>@endforeach</table></div>
 <div class="card scroll"><h3>By booth (work done)</h3><table><tr><th>Booth</th><th>Registered</th><th>Gifts</th><th>Lunches</th></tr>
 @forelse($booths as $b)<tr><td>{{ $b }}</td><td>{{ $regBy[$b] ?? 0 }}</td><td>{{ $giftBy[$b] ?? 0 }}</td><td>{{ $lunchBy[$b] ?? 0 }}</td></tr>@empty<tr><td colspan="4" style="color:var(--mut)">Nothing yet</td></tr>@endforelse</table></div>
 <div class="card scroll"><h3>Registrations by hour</h3><table><tr><th>Hour</th><th>Registered</th></tr>
