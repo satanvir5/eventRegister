@@ -1,0 +1,10 @@
+# Put/replace these lines in your Laravel .env
+APP_ENV=production
+APP_DEBUG=false
+DB_CONNECTION=sqlite
+SESSION_DRIVER=file
+CACHE_STORE=file
+CACHE_DRIVER=file
+QUEUE_CONNECTION=sync
+ADMIN_PASSWORD=admin@2026
+BOOTH_COUNT=7
