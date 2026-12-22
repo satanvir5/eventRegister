@@ -13,13 +13,21 @@ Route::middleware('auth')->group(function () {
     Route::get('/', [DeskController::class, 'index']);
     Route::get('/api/search', [DeskController::class, 'search']);
     Route::get('/api/stats', [DeskController::class, 'stats']);
-    Route::post('/api/guest', [DeskController::class, 'store']);
+    Route::get('/api/guest/{id}/walkin-next', [DeskController::class, 'walkinNext'])->whereNumber('id');
+    Route::post('/api/walkin', [DeskController::class, 'walkin']);                 // admin + booth7 only
+    Route::post('/api/guest/{id}/envelope', [DeskController::class, 'setEnvelope'])->whereNumber('id');
     Route::post('/api/guest/{id}/{action}', [DeskController::class, 'action'])->whereNumber('id');
 
     Route::middleware(AdminOnly::class)->prefix('admin')->group(function () {
         Route::get('/', [AdminController::class, 'index']);
         Route::post('/upload', [AdminController::class, 'upload']);
-        Route::post('/password', [AdminController::class, 'password']);
+        Route::post('/user', [AdminController::class, 'user']);
+        Route::get('/guests', [AdminController::class, 'guests']);
+        Route::get('/guests/create', [AdminController::class, 'guestForm']);
+        Route::post('/guests', [AdminController::class, 'guestSave']);
+        Route::get('/guests/{id}/edit', [AdminController::class, 'guestForm'])->whereNumber('id');
+        Route::post('/guests/{id}', [AdminController::class, 'guestSave'])->whereNumber('id');
+        Route::get('/report', [AdminController::class, 'report']);
         Route::get('/export.csv', [AdminController::class, 'exportCsv']);
         Route::get('/backup', [AdminController::class, 'backup']);
     });

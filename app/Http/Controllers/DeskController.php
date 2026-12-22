@@ -2,19 +2,45 @@
 namespace App\Http\Controllers;
 
 use App\Models\Guest;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class DeskController extends Controller
 {
+    /** Only admin and this booth login may add walk-in guests. */
+    public const WALKIN_USER = 'booth7';
+
     public static function ts(): string
     {
         return now('Asia/Dhaka')->format('Y-m-d H:i:s');
     }
 
+    /** Canonical phone digits: +8801711000001 / 8801711000001 / 1711000001 -> 01711000001 */
     public static function digits(?string $s): string
     {
-        return preg_replace('/\D/', '', (string) $s);
+        $d = preg_replace('/\D/', '', (string) $s);
+        if (strlen($d) === 13 && str_starts_with($d, '880')) $d = '0' . substr($d, 3);
+        elseif (strlen($d) === 10 && $d[0] === '1') $d = '0' . $d;
+        return $d;
+    }
+
+    public static function cleanEnv(?string $s): ?string
+    {
+        $e = preg_replace('/\s+/', '', trim((string) $s));
+        return $e === '' ? null : $e;
+    }
+
+    public static function canWalkin($u): bool
+    {
+        return $u && ($u->role === 'admin' || $u->username === self::WALKIN_USER);
+    }
+
+    private function who(Request $r): string
+    {
+        $u = $r->user();
+        return $u->role === 'admin' ? 'Admin' : $u->booth;
     }
 
     private function log(Request $r, string $action, ?int $gid, string $detail = ''): void
@@ -25,9 +51,29 @@ class DeskController extends Controller
         ]);
     }
 
+    /** Guests -> arrays for JSON, with reference (main guest) name/envelope attached. */
+    private function present($guests)
+    {
+        $guests = collect($guests);
+        $ids = $guests->pluck('reference_id')->filter()->unique()->all();
+        $refs = $ids ? Guest::whereIn('id', $ids)->get(['id', 'name', 'envelope_no'])->keyBy('id') : collect();
+        return $guests->map(function ($g) use ($refs) {
+            $a = $g->makeHidden('phone_norm')->toArray();
+            $ref = $refs->get($g->reference_id);
+            $a['ref_name'] = $ref ? $ref->name : null;
+            $a['ref_env'] = $ref ? $ref->envelope_no : null;
+            return $a;
+        })->values();
+    }
+
+    private function err(string $m, int $code = 422)
+    {
+        return response()->json(['error' => $m], $code);
+    }
+
     public function index()
     {
-        return view('desk');
+        return view('desk', ['canWalkin' => self::canWalkin(auth()->user())]);
     }
 
     public function search(Request $r)
@@ -38,7 +84,7 @@ class DeskController extends Controller
             $like = '%' . $term . '%';
             $d = self::digits($term);
             $query->where(function ($w) use ($like, $d) {
-                foreach (['name', 'zone', 'area', 'company', 'envelope_no', 'phone', 'category'] as $c) {
+                foreach (['name', 'zone', 'area', 'company', 'envelope_no', 'phone', 'category', 'note'] as $c) {
                     $w->orWhere($c, 'like', $like);
                 }
                 if (strlen($d) >= 3) {
@@ -52,21 +98,39 @@ class DeskController extends Controller
 
         $rows = $query->orderByRaw('(envelope_no = ?) DESC', [$q])
             ->orderBy('registered')
-            ->orderByRaw('name COLLATE NOCASE')
-            ->limit(40)->get()->makeHidden('phone_norm');
-        return response()->json($rows);
+            ->orderBy('name')
+            ->limit(40)->get();
+        return response()->json($this->present($rows));
+    }
+
+    /** Booth fills a MISSING envelope no (only when empty). Changing an existing one = admin only. */
+    public function setEnvelope(Request $r, int $id)
+    {
+        $env = self::cleanEnv($r->input('envelope_no'));
+        if (!$env || strlen($env) > 50) return $this->err('Enter a valid envelope no');
+        $g = Guest::findOrFail($id);
+        if ($g->envelope_no !== null) return $this->err('Envelope already set. Only admin can change it.');
+        $owner = Guest::where('envelope_no', $env)->first();
+        if ($owner) return $this->err("Envelope {$env} already belongs to: {$owner->name}");
+        try {
+            Guest::where('id', $id)->whereNull('envelope_no')->update(['envelope_no' => $env]);
+        } catch (QueryException $e) {
+            return $this->err("Envelope {$env} is already used");
+        }
+        $this->log($r, 'envelope', $id, $env);
+        return response()->json(['ok' => true, 'guest' => $this->present(collect([Guest::find($id)]))->first()]);
     }
 
     public function action(Request $r, int $id, string $action)
     {
         $u = $r->user();
-        $who = $u->role === 'admin' ? 'Admin' : $u->booth;
+        $who = $this->who($r);
         $t = self::ts();
-        Guest::findOrFail($id);
+        $g = Guest::findOrFail($id);
         $base = fn () => Guest::where('id', $id);
 
         if (in_array($action, ['unregister', 'ungift', 'unlunch']) && $u->role !== 'admin') {
-            return response()->json(['error' => 'Admin only'], 403);
+            return $this->err('Admin only', 403);
         }
 
         // Single conditional UPDATE = atomic; two booths can never both "win".
@@ -101,33 +165,58 @@ class DeskController extends Controller
         if ($n === 1) $this->log($r, $action, $id);
         return response()->json([
             'ok' => $n === 1,
-            'guest' => Guest::find($id)->makeHidden('phone_norm'),
+            'guest' => $this->present(collect([Guest::find($id)]))->first(),
         ]);
     }
 
-    public function store(Request $r)
+    /** Walk-in: preview the next "Name Guest-N" for the chosen reference (main) guest. */
+    public function walkinNext(Request $r, int $id)
     {
-        $d = $r->validate([
-            'name' => 'required|string|max:200',
-            'envelope_no' => 'nullable|string|max:50',
-            'category' => 'nullable|string|max:30',
-            'company' => 'nullable|string|max:200',
-            'zone' => 'nullable|string|max:100',
-            'area' => 'nullable|string|max:100',
-            'phone' => 'nullable|string|max:50',
-        ]);
-        $u = $r->user();
-        $g = Guest::create([
-            'envelope_no' => $d['envelope_no'] ?? '', 'name' => trim($d['name']),
-            'category' => $d['category'] ?? 'Other', 'company' => $d['company'] ?? '',
-            'zone' => $d['zone'] ?? '', 'area' => $d['area'] ?? '',
-            'phone' => $d['phone'] ?? '', 'phone_norm' => self::digits($d['phone'] ?? ''),
-            'walk_in' => 1, 'registered' => 1,
-            'registered_at' => self::ts(),
-            'registered_by' => $u->role === 'admin' ? 'Admin' : $u->booth,
-        ]);
+        abort_unless(self::canWalkin($r->user()), 403, 'Walk-in is not allowed for this user');
+        $g = Guest::findOrFail($id);
+        if ($g->walk_in) return $this->err('Select the main guest, not a walk-in guest');
+        $seq = (int) Guest::where('reference_id', $g->id)->max('guest_seq') + 1;
+        return response()->json(['ok' => true, 'next_name' => $g->name . ' Guest-' . $seq]);
+    }
+
+    /** Walk-in: create + register. Admin and booth7 only. Reference guest picked via search. */
+    public function walkin(Request $r)
+    {
+        abort_unless(self::canWalkin($r->user()), 403, 'Walk-in is not allowed for this user');
+        $who = $this->who($r);
+        $refId = (int) $r->input('reference_id') ?: null;
+        $name = trim((string) $r->input('name'));
+        $rem = trim((string) $r->input('remarks'));
+        $t = self::ts();
+
+        try {
+            $g = DB::transaction(function () use ($refId, $name, $rem, $who, $t) {
+                $common = ['walk_in' => 1, 'registered' => 1, 'registered_at' => $t, 'registered_by' => $who, 'category' => 'Guest'];
+                if ($refId) {
+                    // lock on the reference row => Guest-1, Guest-2 ... never collide
+                    $ref = Guest::where('id', $refId)->lockForUpdate()->first();
+                    if (!$ref) throw ValidationException::withMessages(['x' => 'Reference guest not found.']);
+                    if ($ref->walk_in) throw ValidationException::withMessages(['x' => 'Select the main guest, not a walk-in guest.']);
+                    $seq = (int) Guest::where('reference_id', $ref->id)->max('guest_seq') + 1;
+                    return Guest::create($common + [
+                        'name' => $ref->name . ' Guest-' . $seq,
+                        'company' => $ref->company, 'zone' => $ref->zone, 'area' => $ref->area,
+                        'note' => $rem !== '' ? $rem : null,
+                        'reference_id' => $ref->id, 'guest_seq' => $seq,
+                    ]);
+                }
+                if ($name === '' || $rem === '') {
+                    throw ValidationException::withMessages(['x' => 'No reference guest selected: name and remarks are required.']);
+                }
+                return Guest::create($common + ['name' => mb_substr($name, 0, 255), 'note' => $rem]);
+            });
+        } catch (ValidationException $e) {
+            return response()->json(['message' => collect($e->errors())->flatten()->first()], 422);
+        } catch (QueryException $e) {
+            return response()->json(['message' => 'Could not save walk-in (duplicate). Try again.'], 422);
+        }
         $this->log($r, 'walkin', $g->id, $g->name);
-        return response()->json(['ok' => true, 'guest' => $g->makeHidden('phone_norm')]);
+        return response()->json(['ok' => true, 'guest' => $this->present(collect([$g]))->first()]);
     }
 
     public function stats()

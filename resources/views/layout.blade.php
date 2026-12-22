@@ -26,10 +26,14 @@ button:disabled{opacity:.5;cursor:default}
 table{width:100%;border-collapse:collapse}td,th{padding:5px 6px;border-bottom:1px solid #f0f1f3;text-align:left;font-size:13px}
 th{color:var(--mut);font-weight:500}
 a{color:#b4112a}
+.subnav{display:flex;gap:14px;font-size:13px;margin:2px 0 6px}.subnav a{text-decoration:none;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
+.stat{background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 12px}.stat b{display:block;font-size:20px}.stat span{color:var(--mut);font-size:12px}
+.scroll{overflow-x:auto}
 </style></head><body>
 <header><b>Primitek Industries · Opening Program</b>
 @auth<span class="who">{{ auth()->user()->booth }}</span>
-<a href="/">Desk</a>@if(auth()->user()->role==='admin')<a href="/admin">Admin</a>@endif<a href="/logout">Logout</a>@endauth</header>
+<a href="/">Desk</a>@if(auth()->user()->role==='admin')<a href="/admin">Admin</a><a href="/admin/guests">Guests</a><a href="/admin/report">Report</a>@endif<a href="/logout">Logout</a>@endauth</header>
 <main>
 @if(session('msg'))<div class="flash">{{ session('msg') }}</div>@endif
 @if($errors->any())<div class="flash">{{ $errors->first() }}</div>@endif

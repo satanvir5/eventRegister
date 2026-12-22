@@ -8,31 +8,35 @@ return new class extends Migration {
     {
         Schema::create('guests', function (Blueprint $t) {
             $t->id();
-            $t->string('envelope_no')->nullable()->index();
-            $t->string('name');
-            $t->string('category')->default('Other')->index();
-            $t->string('company')->nullable();
-            $t->string('zone')->nullable();
-            $t->string('area')->nullable();
-            $t->string('phone')->nullable();
-            $t->string('phone_norm')->nullable()->index();
-            $t->string('note')->nullable();
+            $t->string('envelope_no', 50)->nullable()->unique();          // unique envelope (NULL = missing)
+            $t->string('name', 255);
+            $t->string('category', 30)->default('Other')->index();
+            $t->string('company', 255)->nullable();
+            $t->string('zone', 100)->nullable()->index();
+            $t->string('area', 100)->nullable();
+            $t->string('phone', 50)->nullable();
+            $t->string('phone_norm', 20)->nullable()->index();
+            $t->text('note')->nullable();                                   // "Remarks"
             $t->boolean('registered')->default(false)->index();
-            $t->string('registered_at')->nullable();
-            $t->string('registered_by')->nullable();
+            $t->string('registered_at', 30)->nullable();
+            $t->string('registered_by', 50)->nullable();
             $t->boolean('gift_given')->default(false);
-            $t->string('gift_at')->nullable();
-            $t->string('gift_by')->nullable();
+            $t->string('gift_at', 30)->nullable();
+            $t->string('gift_by', 50)->nullable();
             $t->boolean('lunch_given')->default(false);
-            $t->string('lunch_at')->nullable();
-            $t->string('lunch_by')->nullable();
+            $t->string('lunch_at', 30)->nullable();
+            $t->string('lunch_by', 50)->nullable();
             $t->boolean('walk_in')->default(false);
+            $t->unsignedBigInteger('reference_id')->nullable()->index();   // walk-in -> main guest
+            $t->unsignedInteger('guest_seq')->nullable();                  // Guest-1, Guest-2 ...
+            $t->unique(['name', 'phone_norm'], 'uniq_name_phone');         // name + mobile can't repeat
+            $t->unique(['reference_id', 'guest_seq'], 'uniq_ref_seq');
         });
         Schema::create('activity_logs', function (Blueprint $t) {
             $t->id();
-            $t->string('at');
-            $t->string('user');
-            $t->string('action');
+            $t->string('at', 30);
+            $t->string('user', 50);
+            $t->string('action', 30);
             $t->unsignedBigInteger('guest_id')->nullable();
             $t->string('detail')->nullable();
         });
